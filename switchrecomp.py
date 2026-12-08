@@ -37,7 +37,19 @@ CC_DIRS = [os.path.join(HERE, *d) for d in (('tcc',), ('tools', 'tcc'), ('gcc', 
                                              ('w64devkit', 'bin'))]
 
 
-def find_cc(pref=None, target_win=False):
+def find_android_ndk_cc():
+    for env_var in ('ANDROID_NDK_HOME', 'ANDROID_NDK_ROOT', 'NDK_HOME'):
+        ndk = os.environ.get(env_var)
+        if ndk and os.path.isdir(ndk):
+            for host in ('linux-x86_64', 'windows-x86_64', 'darwin-x86_64', 'darwin-arm64'):
+                for api in ('34', '33', '30', '29', '28', '26'):
+                    name = 'aarch64-linux-android%s-clang%s' % (api, '.cmd' if sys.platform.startswith('win') else '')
+                    cand = os.path.join(ndk, 'toolchains', 'llvm', 'prebuilt', host, 'bin', name)
+                    if os.path.isfile(cand): return cand
+    return shutil.which('aarch64-linux-android28-clang') or shutil.which('aarch64-linux-android-clang')
+
+
+def find_cc(pref=None, target_win=False, target_android=False):
     exe = '.exe' if sys.platform.startswith('win') else ''
 
     def look(c):
@@ -50,6 +62,8 @@ def find_cc(pref=None, target_win=False):
     if pref:
         # an explicit --cc must not silently turn into another compiler
         return look(pref)
+    if target_android:
+        return find_android_ndk_cc()
     if target_win:
         # windows: prefer the bundled tcc\, builds in seconds
         cands = (['tcc'] if exe else []) + ['x86_64-w64-mingw32-gcc', 'gcc', 'clang', 'tcc']
@@ -413,8 +427,8 @@ def main():
     ap.add_argument('-O', default='2', help='optimization level (0-3)')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
     ap.add_argument('--chunk', type=int, default=30000, help='instructions per C file')
-    ap.add_argument('--target', choices=['auto', 'win64', 'linux'], default='auto')
-    ap.add_argument('--backend', choices=['auto', 'win32', 'x11', 'headless'], default='auto')
+    ap.add_argument('--target', choices=['auto', 'win64', 'linux', 'android'], default='auto')
+    ap.add_argument('--backend', choices=['auto', 'win32', 'x11', 'headless', 'android'], default='auto')
     ap.add_argument('--native', action='store_true', help='optimize for THIS processor (-march=native)')
     ap.add_argument('--no-build', action='store_true', help='only generate the C code and copy the game data')
     ap.add_argument('--keep-c', action='store_true', help=argparse.SUPPRESS)   # the C is always kept, for rebuilds
@@ -424,10 +438,14 @@ def main():
     ap.add_argument('-q', '--quiet', action='store_true')
     a = ap.parse_args()
     say = (lambda m: None) if a.quiet else (lambda m: print(m, flush=True))
-    target_win = a.target == 'win64' or (a.target == 'auto' and sys.platform.startswith('win'))
-    backend = a.backend if a.backend != 'auto' else ('win32' if target_win else 'x11')
+    target_android = a.target == 'android' or a.backend == 'android'
+    target_win = (not target_android) and (a.target == 'win64' or (a.target == 'auto' and sys.platform.startswith('win')))
+    backend = a.backend if a.backend != 'auto' else ('android' if target_android else ('win32' if target_win else 'x11'))
     if a.build_runtime:
-        cc = find_cc(a.cc, target_win)
+        if target_android:
+            say('For Android, build the runtime + APK with Gradle: cd android && ./gradlew assembleDebug')
+            return
+        cc = find_cc(a.cc, target_win, target_android)
         if not cc: raise SystemExit('C compiler not found: %s' % (a.cc or 'gcc'))
         out = runtime_path(target_win, backend)
         os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -440,7 +458,7 @@ def main():
     # check the compiler first, not after minutes of translation
     cc = None
     if not a.no_build:
-        cc = find_cc(a.cc, target_win)
+        cc = find_cc(a.cc, target_win, target_android)
         if not cc: raise SystemExit('C compiler not found: %s' % a.cc if a.cc else 'No C compiler found (gcc, clang or tcc).')
     say('SwitchRecomp - bring a legally owned copy of the game. No games or keys included.')
     try:
@@ -459,7 +477,7 @@ def main():
     os.makedirs(outdir, exist_ok=True)
     base = os.path.join(outdir, title)
     exe = base + ('.exe' if target_win else '')
-    modout = base + ('_code.dll' if target_win else '_code.so')
+    modout = os.path.join(os.path.dirname(base), 'lib' + os.path.basename(base) + '_code.so') if target_android else (base + ('_code.dll' if target_win else '_code.so'))
 
     if not a.no_build: check_writable(exe, modout)
     hints = []
@@ -492,7 +510,11 @@ def main():
     objs = compile_all(files, cc, a.O, build, target_win, a.jobs, say, extra)
     say('Linking %s ...' % os.path.basename(modout))
     link_module(objs, cc, modout, target_win, say)
-    if a.runtime:
+    if target_android:
+        say('Android game module ready: %s' % modout)
+        say('Data directory ready: %s' % datadir)
+        say('Copy %s to android/app/src/main/jniLibs/arm64-v8a/libswr_game.so (or load from device storage) and build the APK in android/.' % os.path.basename(modout))
+    elif a.runtime:
         shutil.copyfile(a.runtime, exe)
     else:
         pre = runtime_path(target_win, backend)
@@ -501,7 +523,7 @@ def main():
         else:
             say('Compiling the runtime (%s)...' % backend)
             build_runtime(cc, exe, target_win, backend, say)
-    if not target_win: os.chmod(exe, 0o755)
+    if not target_win and not target_android and os.path.isfile(exe): os.chmod(exe, 0o755)
     say('Done: %s' % exe)
 
 
