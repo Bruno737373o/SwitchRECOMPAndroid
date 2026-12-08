@@ -10,6 +10,8 @@
 #include <limits.h>
 #if defined(_WIN32)
 #include <mmsystem.h>
+#elif defined(__ANDROID__)
+#include <aaudio/AAudio.h>
 #else
 #include <dlfcn.h>
 #endif
@@ -57,6 +59,24 @@ static int host_open(void){ WAVEFORMATEX f; memset(&f,0,sizeof f); f.wFormatTag=
     if(waveOutPrepareHeader(device,&hdr[i],sizeof hdr[i])){ device_close(); return 0; }}
   LOG("audio: Windows waveOut, 48000 Hz stereo PCM16 enabled\n"); return 1;
 }
+#elif defined(__ANDROID__)
+static AAudioStream* aa_stream;
+static void device_close(void){ if(aa_stream){ AAudioStream_requestStop(aa_stream); AAudioStream_close(aa_stream); aa_stream=NULL; } }
+static int host_open(void){
+  AAudioStreamBuilder* b=NULL;
+  if(AAudio_createStreamBuilder(&b)!=AAUDIO_OK || !b){ WARN("audio: AAudioStreamBuilder failed\n"); return 0; }
+  AAudioStreamBuilder_setDirection(b,AAUDIO_DIRECTION_OUTPUT);
+  AAudioStreamBuilder_setSampleRate(b,48000);
+  AAudioStreamBuilder_setChannelCount(b,2);
+  AAudioStreamBuilder_setFormat(b,AAUDIO_FORMAT_PCM_I16);
+  AAudioStreamBuilder_setPerformanceMode(b,AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+  AAudioStreamBuilder_setSharingMode(b,AAUDIO_SHARING_MODE_SHARED);
+  aaudio_result_t r=AAudioStreamBuilder_openStream(b,&aa_stream);
+  AAudioStreamBuilder_delete(b);
+  if(r!=AAUDIO_OK || !aa_stream){ WARN("audio: AAudio openStream failed (%d)\n",(int)r); aa_stream=NULL; return 0; }
+  if(AAudioStream_requestStart(aa_stream)!=AAUDIO_OK){ device_close(); return 0; }
+  LOG("audio: AAudio, 48000 Hz stereo PCM16 enabled\n"); return 1;
+}
 #else
 /* SDL2 is optional and loaded at run time, same as the linux controller backend */
 typedef struct { int freq; u16 format; u8 channels,silence; u16 samples,padding; u32 size; void(*callback)(void*,u8*,int); void* userdata; } AudioSpec;
@@ -81,6 +101,9 @@ static void host_write(const float* samples,unsigned frames){
   while((h->dwFlags&WHDR_INQUEUE) && !(h->dwFlags&WHDR_DONE) && !audio_stopping()) plat_sleep_ns(1000000);
   if(audio_stopping()){ pm_unlock(&host_lock); return; }
   i16* dst=host_pcm[k];
+#elif defined(__ANDROID__)
+  if(audio_stopping()){ pm_unlock(&host_lock); return; }
+  i16 dst[SWR_AUDIO_FRAMES*2];
 #else
   while(sdl.queued(device)>48000*4/20 && !audio_stopping()) plat_sleep_ns(1000000);
   if(audio_stopping()){ pm_unlock(&host_lock); return; }
@@ -96,6 +119,11 @@ static void host_write(const float* samples,unsigned frames){
     plat_sleep_ns(5000000);
   }
   if(!r) host_next=(k+1)%HOST_N;
+#elif defined(__ANDROID__)
+  if(aa_stream){
+    aaudio_result_t wr=AAudioStream_write(aa_stream,dst,(int32_t)frames,10000000LL);
+    if(wr==AAUDIO_ERROR_DISCONNECTED){ device_close(); host_tried=0; host_ready=0; }
+  }
 #else
   while(sdl.queue(device,dst,frames*4)!=0 && !audio_stopping()) plat_sleep_ns(5000000);
 #endif

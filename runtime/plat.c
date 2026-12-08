@@ -6,6 +6,9 @@
 /* platform glue: threads, timers, VM, files. win32 + posix */
 #include "rt.h"
 #include <time.h>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 
 __thread void* tls_thread;
 int g_verbose = 1;
@@ -23,7 +26,13 @@ void logf_(int lvl, const char* fmt, ...){
   pm_lock(&g_logm);
   if(!g_logf){ char p[1200]; snprintf(p,sizeof p,"%s%s.log",g_exedir,g_exename[0]?g_exename:"switchrecomp"); g_logf=fopen(p,"w"); }
   if(g_logf){ static int bol=1; if(bol) fputs(tb,g_logf); fputs(buf,g_logf); size_t L=strlen(buf); bol= L && buf[L-1]=='\n'; fflush(g_logf); }
-  if(lvl<=1 || g_verbose>=2) fputs(buf,stderr);
+  if(lvl<=1 || g_verbose>=2){
+#if defined(__ANDROID__)
+    __android_log_print(lvl==0 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, "SwitchRecomp", "%s", buf);
+#else
+    fputs(buf,stderr);
+#endif
+  }
   pm_unlock(&g_logm);
 }
 
@@ -504,9 +513,13 @@ int plat_pread(FILE* f, void* buf, u64 size, u64 off){ return (int)pread(fileno(
 int plat_ncpu(void){ long n=sysconf(_SC_NPROCESSORS_ONLN); return n>0? (int)n : 1; }
 
 void plat_battery(int* pct, int* chg){ *pct=100; *chg=1;
-  FILE* f=fopen("/sys/class/power_supply/BAT0/capacity","r"); if(!f) return;
+  FILE* f=fopen("/sys/class/power_supply/BAT0/capacity","r");
+  if(!f) f=fopen("/sys/class/power_supply/battery/capacity","r");
+  if(!f) return;
   if(fscanf(f,"%d",pct)!=1 || *pct<0 || *pct>100) *pct=100; fclose(f);
-  f=fopen("/sys/class/power_supply/BAT0/status","r"); if(!f) return;
+  f=fopen("/sys/class/power_supply/BAT0/status","r");
+  if(!f) f=fopen("/sys/class/power_supply/battery/status","r");
+  if(!f) return;
   char s[32]={0}; if(fgets(s,sizeof s,f)) *chg= strncmp(s,"Discharging",11)!=0; fclose(f); }
 
 __thread void* plat_guard_rec;
@@ -546,12 +559,19 @@ extern char** environ;
 static void reap(void* p){ int st; waitpid((pid_t)(size_t)p,&st,0); }
 
 void plat_message(const char* text, int error, int wait){
+#if defined(__ANDROID__)
+  __android_log_print(error? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "SwitchRecomp", "%s", text);
+  (void)wait;
+  return;
+#else
   if(!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) return;
   char* z[]={"zenity",error? "--error" : "--info","--no-markup","--no-wrap","--title=SwitchRecomp","--text",(char*)text,NULL};
   char* k[]={"kdialog","--title","SwitchRecomp",error? "--error" : "--msgbox",(char*)text,NULL};
   pid_t pid;
   if(posix_spawnp(&pid,z[0],NULL,NULL,z,environ) && posix_spawnp(&pid,k[0],NULL,NULL,k,environ)) return;
-  if(wait) reap((void*)(size_t)pid); else plat_thread(reap,(void*)(size_t)pid,1<<16); }
+  if(wait) reap((void*)(size_t)pid); else plat_thread(reap,(void*)(size_t)pid,1<<16);
+#endif
+}
 
 void plat_install_crash_handler(void){
   struct sigaction sa; memset(&sa,0,sizeof sa); sa.sa_sigaction=sighandler; sa.sa_flags=SA_SIGINFO|SA_ONSTACK;

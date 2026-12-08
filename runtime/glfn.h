@@ -10,8 +10,12 @@
 #endif
 #include <windows.h>
 #endif
+#if defined(__ANDROID__)
+#include "gles_compat.h"
+#else
 #define GL_GLEXT_PROTOTYPES_NOT
 #include <GL/glcorearb.h>
+#endif
 
 #define SWR_GL_FUNCS(X) \
  X(PFNGLGETSTRINGPROC,glGetString) X(PFNGLGETINTEGERVPROC,glGetIntegerv) X(PFNGLGETERRORPROC,glGetError) \

@@ -368,11 +368,19 @@ const SwrModule* swr_module_static(void) __attribute__((weak));
 #endif
 int g_code_tcc;
 
+#if defined(__ANDROID__)
+char g_android_code_so[1200];
+char g_android_datadir[1200];
+#endif
+
 static int load_code(void){
   if(swr_module_static){ g_mod=swr_module_static(); return g_mod? 0 : -1; }
   char p[1200];
 #if defined(_WIN32)
   snprintf(p,sizeof p,"%s%s_code.dll",g_exedir,g_exename);
+#elif defined(__ANDROID__)
+  if(g_android_code_so[0]) snprintf(p,sizeof p,"%s",g_android_code_so);
+  else snprintf(p,sizeof p,"%s%s_code.so",g_exedir,g_exename);
 #else
   snprintf(p,sizeof p,"%s%s_code.so",g_exedir,g_exename);
 #endif
@@ -418,7 +426,12 @@ int swr_main(int argc, char** argv){
   char ini[1400];
   snprintf(ini,sizeof ini,"%s%s.ini",g_exedir,g_exename); ini_open(ini);
   for(int i=1;i<argc;i++){ if(!strcmp(argv[i],"-v")) g_verbose=2; else if(!strncmp(argv[i],"--",2) && strchr(argv[i],'=')){ char k[256]; snprintf(k,sizeof k,"%s",argv[i]+2); char* e=strchr(k,'='); if(!e) continue; *e=0; backend_ini(k,e+1); if(!strcmp(k,"docked")) g_opt_docked=atoi(e+1); if(!strcmp(k,"fps_limit")){ g_opt_fps=atoi(e+1); if(g_opt_fps!=30 && g_opt_fps<60 && g_opt_fps!=0) g_opt_fps=60; } } }
+#if defined(__ANDROID__)
+  if(g_android_datadir[0]) snprintf(g_datadir,sizeof g_datadir,"%s",g_android_datadir);
+  else snprintf(g_datadir,sizeof g_datadir,"%s%s_data/",g_exedir,g_exename);
+#else
   snprintf(g_datadir,sizeof g_datadir,"%s%s_data/",g_exedir,g_exename);
+#endif
   snprintf(g_hints_path,sizeof g_hints_path,"%s%s.hints",g_exedir,g_exename);
   pm_init(&g_hint_lock); pm_init(&g_flock);
   plat_install_crash_handler();
