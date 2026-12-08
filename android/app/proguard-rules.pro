@@ -1,0 +1,1 @@
+-keep class com.mzlabs.switchrecomp.NativeBridge { *; }
